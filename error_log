@@ -1,0 +1,1 @@
+[18-Nov-2026 10:11:25 UTC] PHP Fatal error:  Namespace declaration statement has to be the very first statement or after any declare call in the script in /home/wriskfiy/fiesta.wristbandsng.com/app/Console/Commands/SendCampaignEmails.php on line 3
