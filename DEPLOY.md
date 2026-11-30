@@ -1,157 +1,142 @@
-# Deployment — payment reconciliation and gate-pass release
+# Deployment — per-ticket QR/PDF, attendee toggle, accreditation
 
-This package contains the automatic Paystack reconciliation safety net, the
-payment health cards on the admin dashboard, and the gate-pass fixes: the public
-`/t/{code}` page now shows the admissions actually recorded for the booking,
-group tickets include one bonus adult per ticket, check-in works through Inertia,
-and each booking gets its own QR image.
+This release changes how tickets are issued (one QR + one PDF page per
+admission), adds the optional per-attendee details step at checkout, and adds the
+staff-only `/accreditation` page.
 
-**No database migration is required for this release.**
+**One database migration is required.** It only **adds nullable columns** to
+`bookings`; no existing column, row or relationship is changed or removed.
 
-## What is included
+## What is in the package
 
-- `app/Console/Commands/ReconcilePendingPayments.php` — new `payments:reconcile` command
-- `app/Console/Commands/DiagnosePayment.php` — new read-only `payments:diagnose` command
-- `app/Http/Controllers/PaymentManagementController.php` — recovers references with no local payment row
-- `routes/console.php` — schedules reconciliation every five minutes
-- `app/Http/Controllers/PagesController.php` — dashboard payment stats; gate page shows recorded admissions; check-in redirects through Inertia
-- `app/Models/Booking.php` — check-in fields are fillable so check-in persists
-- `app/Services/QrTicketMailer.php` — one QR file per booking code, so a repeat buyer no longer overwrites an older email
-- `app/Mail/QrCode.php` + `resources/views/mail/qr-code.blade.php` — QR embedded in the email body only, no attachment
-- `routes/web.php` — correct `PagesController` import so `/dashboard/check-in/{code}` resolves
-- `resources/js/Pages/Dashboard.tsx` — payment cards (already compiled into `public/build`)
-- `resources/js/Pages/TicketVerify.tsx` — gate page shows total admissions and bonus breakdown
-- `docs/admin-payments.md` — recovery and gate-page documentation
-- `vendor/` — included, so Composer is **not** required on the server
-- `public/build/` — included, so `npm run build` is **not** required on the server
+| File | Purpose |
+| --- | --- |
+| `app/Services/QrTicketMailer.php` | QR PNG + per-ticket PDF generation, attendee routing |
+| `app/Mail/QrTicket.php` | Ticket email with PDF attachments |
+| `resources/views/pdf/ticket.blade.php` | PDF layout, `Ticket N of Group M` |
+| `resources/views/mail/qr-code.blade.php` | Email body copy |
+| `app/Http/Controllers/PaymentController.php` | One booking row per ticket unit |
+| `app/Http/Controllers/AccreditationController.php` | Staff search + check-in |
+| `resources/js/Pages/Accreditation.tsx` | Scanner, search, recent check-ins |
+| `resources/js/Pages/Ticket.tsx` | Checkout + attendee toggle |
+| `resources/js/Pages/TicketVerify.tsx` | Gate modal + already-checked-in state |
+| `database/migrations/2026_11_29_000001_add_per_ticket_booking_columns.php` | **New columns** |
+| `public/build/` | **Compiled frontend — included, do not delete** |
+| `vendor/` | Not in the app zip; use `family-fun-fiesta-vendor-*.zip` |
 
-The **root of this zip is the application root**: `artisan`, `app/`, `vendor/`,
-`public/` and so on sit directly at the top. There is no wrapper folder.
+Root of the app zip is the application root (`artisan`, `app/`, `public/`, ...).
+There is no wrapper folder.
 
-## Do not upload `.env`
+## 1. Upload
 
-This archive intentionally excludes `.env`. Keep the `.env` that is already on
-the server. It holds the live database, Paystack and mail credentials.
+1. Back up `app/`, `routes/`, `resources/`, `database/migrations/` and
+   `public/build/` first.
+2. Open the folder that currently contains `artisan` in cPanel File Manager.
+3. Upload `family-fun-fiesta-app-*.zip` there and **Extract** (overwrite).
+4. Upload `family-fun-fiesta-vendor-*.zip` and extract it in the same folder, so
+   `vendor/` is refreshed. This is required: the new PDF tickets use `dompdf`,
+   which older `vendor/` folders do not contain.
+5. Keep the existing `.env`, `storage/app/` files and `public/images` content.
 
-If you need a reference, compare the server `.env` against `.env.example`. Never
-paste real secrets into this file or into source control.
+**Do not upload `.env`.** The zip excludes it on purpose.
 
-## Upload (Namecheap cPanel)
+## 2. Remove the old `public/tickets` folder
 
-1. Back up the current application folder first (or at least `app/`, `routes/`,
-   `resources/` and `public/build/`).
-2. In cPanel File Manager, open the directory that **currently contains
-   `artisan`** (the Laravel application root). This is not necessarily
-   `public_html` — only use `public_html` if `artisan` already lives there.
-3. Upload the zip into that directory and choose **Extract**. The archive
-   overwrites `app/`, `routes/`, `resources/`, `public/build/`, `vendor/` and the
-   other application files.
-4. Keep the existing `.env`, uploaded files in `storage/app/` and the existing
-   `public/images` content. The archive ships an empty `storage/` skeleton; do
-   not delete files already on the server.
-5. Make sure these are writable by PHP (usually `755`, sometimes `775`):
-   - `storage/`
-   - `storage/framework/`
-   - `storage/logs/`
-   - `bootstrap/cache/`
-6. The web document root must point at `public/`. If it already does, nothing
-   changes.
+Earlier builds wrote PDFs into `public/tickets/`. On Apache that real folder
+shadows the `/tickets` route and returns **403 Forbidden**. If
+`public/tickets/` exists on the server, delete or rename it. This release writes
+PDFs to `storage/app/tickets/` instead, so the problem cannot come back.
 
-## Clear cached config/routes/views
+## 3. Run the migration
 
-The archive does not include `bootstrap/cache/*.php`, but the **server may still
-have old cached files**. Run one of these:
+Preferred (additive only, safe to run on live data):
+
+```bash
+php artisan migrate --force
+```
+
+No terminal? Run this once in phpMyAdmin **SQL** tab instead:
+
+```sql
+ALTER TABLE bookings
+  ADD COLUMN order_id VARCHAR(255) NULL AFTER code,
+  ADD COLUMN ticket_number SMALLINT UNSIGNED NULL AFTER order_id,
+  ADD COLUMN group_label VARCHAR(255) NULL AFTER ticket_number,
+  ADD COLUMN attendee_name VARCHAR(255) NULL AFTER group_label,
+  ADD COLUMN attendee_email VARCHAR(255) NULL AFTER attendee_name,
+  ADD COLUMN notified_at TIMESTAMP NULL AFTER attendee_email;
+```
+
+then record the migration so Laravel does not try to run it again:
+
+```sql
+INSERT INTO migrations (migration, batch)
+SELECT '2026_11_29_000001_add_per_ticket_booking_columns', MAX(batch) + 1 FROM migrations;
+```
+
+Existing bookings keep working. Old rows simply have `NULL` in the new columns
+and their QR still opens `/t/{code}`.
+
+## 4. Clear caches
 
 ```bash
 php artisan optimize:clear
 ```
 
-If you have no terminal access, delete these files through cPanel File Manager:
+No terminal? Delete via File Manager:
 
 - `bootstrap/cache/config.php`
 - `bootstrap/cache/routes-v7.php`
 - `bootstrap/cache/events.php`
 - everything inside `storage/framework/views/`
 
-## Set up the cron job (required)
+## 5. Permissions
 
-The reconciliation command only runs automatically if Laravel's scheduler is
-called every minute. In cPanel → **Cron Jobs**, add:
+Writable by PHP (`755`, sometimes `775`):
+
+- `storage/`
+- `storage/app/`
+- `storage/framework/`
+- `storage/logs/`
+- `bootstrap/cache/`
+
+## 6. `.env` additions
+
+Add these to the server `.env` (keep existing values):
+
+```env
+PAYMENTS_TRACKING_KEY=some-long-random-string
+ADMIN_EMAIL=your-admin-email@example.com
+```
+
+`PAYMENTS_TRACKING_KEY` is the bearer token for
+`GET /api/v1/payments/track?reference=...`. `ADMIN_EMAIL` is the account allowed
+into `/accreditation`.
+
+## 7. Verify
+
+1. `https://your-domain/tickets` loads the new card layout, with the "Send
+   tickets to each attendee" toggle under the buyer fields.
+2. Pick Group of 3 → total QRs should read **4**; Group of 5 → **6**; Standard
+   → **1**.
+3. Complete a test payment. One email arrives with a multi-page PDF
+   (`Ticket 1 of Group 1`, `Ticket 2 of Group 1`, ...).
+4. With the attendee toggle on, each attendee gets their own email and the buyer
+   does not get a summary email.
+5. Open `/accreditation` as the admin: search a buyer, open a ticket, press
+   **Verify**. Press it again — it must show "Already checked in" on a red
+   background with the button disabled.
+6. `curl -H "Authorization: Bearer <PAYMENTS_TRACKING_KEY>" \
+   "https://your-domain/api/v1/payments/track?reference=FF2026_xxx"`
+
+## Rollback
+
+Restore the backed-up folders, then `php artisan optimize:clear`. The new
+`bookings` columns are nullable and harmless to leave in place — nothing else
+reads the database differently if you roll back the code.
+
+## Cron (unchanged)
 
 ```cron
 * * * * * cd /home/USERNAME/path/to/app && /usr/local/bin/php artisan schedule:run >> /dev/null 2>&1
 ```
-
-Replace the path with the real application directory (the one containing
-`artisan`) and the PHP binary with the one cPanel provides (check "Select PHP
-Version" for the binary path). The command must be able to write to
-`storage/logs/`.
-
-If you have SSH, confirm the schedule is registered:
-
-```bash
-php artisan schedule:list
-```
-
-You should see `payments:reconcile` with a `*/5` expression.
-
-## Test the reconciliation (do this before trusting it)
-
-Run from the application directory.
-
-1. List candidates without contacting Paystack:
-
-```bash
-php artisan payments:reconcile --dry-run
-```
-
-2. Check a small batch (this calls Paystack and issues any missing QR):
-
-```bash
-php artisan payments:reconcile --days=7 --limit=10
-```
-
-3. Inspect a reference without changing anything (prints the local row or "no
-   row", Paystack's answer, the recovered buyer, tickets and expected amount):
-
-```bash
-php artisan payments:diagnose FF2026_xxxxxxxxxx
-```
-
-4. Reconcile one known missing payment by its reference. This works even if the
-   reference is older than the `--days` window **and even if no local payment
-   row was ever stored** — the buyer is recovered from Paystack metadata and
-   matched against the stored tickets:
-
-```bash
-php artisan payments:reconcile --reference=FF2026_xxxxxxxxxx
-```
-
-5. In the admin dashboard:
-
-- **Payments** → the reference should now be `paid`.
-- A confirmed buyer booking should exist with a code.
-- The QR email column should show a send time.
-- The main **Dashboard** cards should show successful payments, revenue,
-  pending attempts and "Paid, QR not emailed".
-
-6. Open the public gate page for a known booking (for example
-   `https://your-domain/t/0004`). It should show the admissions recorded for that
-   booking (two Standard tickets show **2 people**, not **1 person**). Sign in as
-   the admin and press **Check In Guest**; the page should reload with a success
-   message and then show the check-in time.
-
-7. Check the buyer's inbox for the QR email. The QR should appear inside the
-   email body; there should be no separate PNG attachment.
-
-## Manual fallback
-
-If a payment still does not reconcile, use **Payments → Reconcile a payment**
-and enter the Paystack reference. The dashboard now contacts Paystack first, so
-it can recover a reference that has no local `payments` row. It will only issue
-a ticket after Paystack confirms the reference, buyer, amount and currency.
-
-## Rollback
-
-Restore the backed-up `app/`, `routes/`, `resources/` and `public/build/`
-folders, then run `php artisan optimize:clear`. No database changes were made.
