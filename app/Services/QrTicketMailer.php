@@ -88,8 +88,11 @@ class QrTicketMailer
      */
     private function generatePdf(Booking $booking, Category $category, string $qrPath): array
     {
+        // PDFs are emailed as attachments, never linked publicly. Keep them in
+        // private storage so a physical public/tickets directory can never
+        // shadow the /tickets route on Apache (which returns 403).
         $emailKey = str_replace(['@', '.'], ['_at_', '_dot_'], $booking->booker?->email ?? 'unknown');
-        $directory = public_path("tickets/{$emailKey}");
+        $directory = storage_path("app/tickets/{$emailKey}");
         File::ensureDirectoryExists($directory);
 
         $safeCode = preg_replace('/[^A-Za-z0-9_-]/', '', $booking->code) ?: 'ticket';
