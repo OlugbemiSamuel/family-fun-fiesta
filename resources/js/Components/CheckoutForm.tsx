@@ -1,4 +1,5 @@
 import type { ChangeEvent, InputHTMLAttributes, ReactNode } from 'react';
+import type { FiestaCategory } from '@/types/fiesta';
 
 type CheckoutFormProps = {
     data: {
@@ -8,7 +9,7 @@ type CheckoutFormProps = {
         phone: string;
         quantity: number;
         category_id: string;
-        tickets: Array<{ total: number; model: any }>;
+        tickets: Array<{ total: number; model: FiestaCategory }>;
         amount: number;
         coupon: string;
         invitees: Array<{ name: string; email: string }>;
@@ -23,6 +24,8 @@ type CheckoutFormProps = {
     onRemoveAttendee: (index: number) => void;
     admits: number;
     totalTickets: number;
+    totalAdmissions: number;
+    isGroupTier: boolean;
     collectAttendeeDetails: boolean;
 };
 
@@ -105,6 +108,7 @@ function AttendeeField({
     onChange,
     onRemove,
     total,
+    label,
 }: {
     index: number;
     attendee: { name: string; email: string };
@@ -112,6 +116,7 @@ function AttendeeField({
     onChange: (index: number, field: 'name' | 'email', value: string) => void;
     onRemove: (index: number) => void;
     total: number;
+    label: string;
 }) {
     const nameError = errors?.[`attendees.${index}.name`];
     const emailError = errors?.[`attendees.${index}.email`];
@@ -125,10 +130,12 @@ function AttendeeField({
                 </span>
                 <div className="flex-1">
                     <h3 className="font-display text-lg font-semibold text-ink">
-                        Attendee {index + 1} of {total}
+                        {index === 0 ? 'You (booker)' : `Guest ${index + 1}`} of {total}
                     </h3>
                     <p className="mt-1 text-sm leading-6 text-ink/55">
-                        Name and email for ticket holder
+                        {index === 0
+                            ? 'Your details are pre-filled from the form above.'
+                            : label + ' — this guest gets their own unique QR'}
                     </p>
                 </div>
                 <button
@@ -198,8 +205,22 @@ export default function CheckoutForm({
     onRemoveAttendee,
     admits,
     totalTickets,
+    totalAdmissions,
+    isGroupTier,
     collectAttendeeDetails,
 }: CheckoutFormProps) {
+    const attendeeLabel = (index: number) => {
+        if (!isGroupTier) {
+            return `Ticket ${index + 1} of Standard`;
+        }
+
+        const perTicket = Math.max(1, admits);
+        const group = Math.floor(index / perTicket) + 1;
+        const ticket = (index % perTicket) + 1;
+
+        return `Ticket ${ticket} of Group ${group}`;
+    };
+
     return (
         <div className="space-y-7">
             {/* Buyer details section */}
@@ -216,8 +237,8 @@ export default function CheckoutForm({
                             Your details <span aria-hidden="true">🎉</span>
                         </h2>
                         <p className="mt-1 text-sm leading-6 text-ink/55">
-                            Enter your details once. We&apos;ll send the payment receipt and your QR entry pass(es) to this
-                            email.
+                            After your payment is confirmed, we&apos;ll email your booking confirmation and ticket PDFs.
+                            Choose below whether they go to you or directly to each attendee.
                         </p>
                     </div>
                 </div>
@@ -312,12 +333,12 @@ export default function CheckoutForm({
                     </span>
                     <div>
                         <h2 className="font-display text-2xl font-semibold text-ink">
-                            Attendee details <span aria-hidden="true">👥</span>
+                            Ticket delivery <span aria-hidden="true">✉️</span>
                         </h2>
                         <p className="mt-1 text-sm leading-6 text-ink/55">
                             {collectAttendeeDetails
-                                ? `Please enter the name and email for all ${totalTickets} ticket holder(s). Each person will receive their own QR code.`
-                                : 'Leave this off to send all tickets to your email above. Turn it on to send each attendee their own QR code.'}
+                                ? `You're included as the first guest. Add name and email for the remaining ${Math.max(0, totalAdmissions - 1)} guest(s). Each person gets a separate email with their own one-page ticket PDF and QR.`
+                                : `All ticket PDFs will be sent to ${data.email || 'the buyer email above'} in one email after payment is confirmed. Each admitted guest has their own QR pass.`}
                         </p>
                     </div>
                     <label className="flex items-center gap-2 cursor-pointer ml-4">
@@ -328,7 +349,11 @@ export default function CheckoutForm({
                             className="rounded border-ink/30 text-candy focus:ring-candy"
                         />
                         <span className="text-sm font-semibold text-ink">
-                            Enter details for each person in your group
+                            Send tickets directly to attendees
+                        </span>
+                        <span className="ml-1 rounded-full bg-ink/5 px-2 py-0.5 text-[11px] font-bold text-ink/50">
+                            {totalTickets} ticket{totalTickets === 1 ? '' : 's'} &middot; {totalAdmissions} attendee
+                            {totalAdmissions === 1 ? '' : 's'}
                         </span>
                     </label>
                 </div>
@@ -343,28 +368,29 @@ export default function CheckoutForm({
                                 errors={errors}
                                 onChange={onAttendeeChange}
                                 onRemove={onRemoveAttendee}
-                                total={totalTickets}
+                                total={totalAdmissions}
+                                label={attendeeLabel(index)}
                             />
                         ))}
                         <button
                             type="button"
                             onClick={onAddAttendee}
-                            disabled={data.attendees.length >= totalTickets}
+                            disabled={data.attendees.length >= totalAdmissions}
                             className={`flex items-center gap-2 w-full rounded-2xl border-2 border-dashed border-ink/20 bg-white px-4 py-3 text-sm font-semibold text-ink/60 transition hover:border-ink/40 hover:bg-ink/5 disabled:opacity-40 disabled:cursor-not-allowed`}
                         >
                             <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                                 <path d="M12 5v14M5 12h14" strokeLinecap="round" strokeLinejoin="round" />
                             </svg>
-                            Add attendee ({data.attendees.length} of {totalTickets})
+                            Add attendee ({data.attendees.length} of {totalAdmissions})
                         </button>
-                        {data.attendees.length < totalTickets && (
+                        {data.attendees.length < totalAdmissions && (
                             <p className="text-[11px] text-red-600 font-medium">
-                                Please complete details for all {totalTickets} ticket holder(s) before continuing.
+                                Please complete details for all {totalAdmissions} guests before continuing.
                             </p>
                         )}
-                        {data.attendees.length > totalTickets && (
+                        {data.attendees.length > totalAdmissions && (
                             <p className="text-[11px] text-red-600 font-medium">
-                                You have more attendee forms than tickets. Please remove the extras.
+                                You have more attendee forms than QR passes. Please remove the extras.
                             </p>
                         )}
                     </div>
@@ -382,9 +408,9 @@ export default function CheckoutForm({
                         </svg>
                     </span>
                     <p className="text-xs font-semibold leading-5 text-ink/70">
-                        One QR pass per ticket
+                        Individual entry passes
                         <span className="block text-[11px] font-medium text-ink/45">
-                            {admits} person{admits === 1 ? '' : 's'} per ticket
+                            {admits} unique QR{admits === 1 ? '' : 's'} per ticket
                         </span>
                     </p>
                 </div>
@@ -408,11 +434,11 @@ export default function CheckoutForm({
                         </svg>
                     </span>
                     <p className="text-xs font-semibold leading-5 text-ink/70">
-                        Email delivery
+                        Delivery inbox
                         <span className="block text-[11px] font-medium text-ink/45">
                             {collectAttendeeDetails
-                                ? 'Each attendee gets their own QR'
-                                : 'QR pass(es) sent instantly'}
+                                ? 'One email per attendee'
+                                : 'Buyer receives all ticket PDFs'}
                         </span>
                     </p>
                 </div>
@@ -426,10 +452,11 @@ export default function CheckoutForm({
                         </svg>
                     </span>
                     <div className="text-sm leading-6 text-ink/60">
-                        <p className="font-semibold text-ink">One PDF per ticket, all in one email.</p>
+                        <p className="font-semibold text-ink">Your tickets will arrive by email.</p>
                         <p>
-                            After payment, you&apos;ll receive one email with a PDF attachment for each ticket purchased.
-                            Each PDF page is labeled &ldquo;Ticket N of Group M&rdquo; so your guests know which QR is theirs.
+                            Once payment is confirmed, we&apos;ll send one email to <strong className="text-ink">{data.email || 'the buyer email above'}</strong> with
+                            a PDF for each ticket. Group-ticket PDFs include a separate page and unique QR pass for every
+                            admitted guest. Check your spam or promotions folder if it doesn&apos;t arrive.
                         </p>
                     </div>
                 </div>
@@ -443,10 +470,11 @@ export default function CheckoutForm({
                         </svg>
                     </span>
                     <div className="text-sm leading-6 text-ink/60">
-                        <p className="font-semibold text-ink">Each attendee gets their own email.</p>
+                        <p className="font-semibold text-ink">Every attendee gets a personal ticket email.</p>
                         <p>
-                            Every ticket holder receives their own email with a single-page PDF containing their unique QR
-                            code. You (the buyer) will not receive a separate copy.
+                            After payment is confirmed, each email entered above receives one single-page PDF with that
+                            attendee&apos;s name and unique QR pass. The buyer won&apos;t receive a duplicate set. Ask guests
+                            to check their spam or promotions folder if a ticket email is missing.
                         </p>
                     </div>
                 </div>

@@ -82,3 +82,34 @@ export function categorySlug(category: FiestaCategory): string {
         .toLowerCase()
         .replace(/\s+/g, "-");
 }
+
+export function categoryIsGroup(
+    category?: FiestaCategory | null,
+): boolean {
+    if (!category) return false;
+
+    const slug = categorySlug(category);
+    const name = (category.name || "").toLowerCase();
+
+    return (
+        slug.includes("group-of-3") ||
+        slug.includes("group-of-5") ||
+        name.includes("group of 3") ||
+        name.includes("group of 5")
+    );
+}
+
+/**
+ * Unique QRs issued per purchased ticket: Standard 1, Group of 3 = 4
+ * (3 + 1 bonus adult), Group of 5 = 6 (5 + 1 bonus adult).
+ */
+export function categoryAdmissionsPerTicket(
+    category?: FiestaCategory | null,
+): number {
+    if (!category) return 1;
+
+    const base = Math.max(1, Number(category.admits ?? 1));
+
+    return base + (categoryIsGroup(category) ? 1 : 0);
+}
+

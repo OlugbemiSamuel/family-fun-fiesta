@@ -199,7 +199,7 @@ class PaymentManagementTest extends TestCase
         ]);
 
         $mailer = Mockery::mock(QrTicketMailer::class);
-        $mailer->shouldReceive('sendForBooking')->once();
+        $mailer->shouldReceive('sendOrderToBuyer')->once();
         $this->app->instance(QrTicketMailer::class, $mailer);
 
         $this->actingAs($admin)
@@ -322,7 +322,7 @@ class PaymentManagementTest extends TestCase
         ]);
 
         $mailer = Mockery::mock(QrTicketMailer::class);
-        $mailer->shouldReceive('sendForBooking')->once();
+        $mailer->shouldReceive('sendOrderToBuyer')->once();
         $this->app->instance(QrTicketMailer::class, $mailer);
 
         $this->actingAs($admin)

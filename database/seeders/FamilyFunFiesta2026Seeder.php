@@ -46,7 +46,7 @@ class FamilyFunFiesta2026Seeder extends Seeder
                 'name' => 'Group of 5',
                 'amount' => 70000,
                 'image' => 'images/2026/tickets/group-of-5.jpg',
-                'description' => 'The whole family, one QR code, the best value of the day.',
+                'description' => 'Six guest admissions, each with an individual QR pass.',
                 'admits' => 5,
                 'capacity' => 400,
                 'is_active' => true,

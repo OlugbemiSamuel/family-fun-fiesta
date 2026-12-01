@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{ $category->name ?? 'Family Fun Fiesta' }} - Ticket {{ $ticketNumber }} of {{ $groupLabel }}</title>
+    <title>{{ $category->name ?? 'Family Fun Fiesta' }} - Your Tickets</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -14,14 +14,11 @@
             line-height: 1.4;
         }
         .page {
-            width: 210mm;
-            height: 297mm;
             background: #FFFFFF;
             padding: 20mm 15mm;
             position: relative;
-            page-break-after: always;
+            page-break-inside: avoid;
         }
-        .page:last-child { page-break-after: auto; }
         .header {
             background: #2B1B3D;
             color: #FFFFFF;
@@ -117,16 +114,8 @@
     </style>
 </head>
 <body>
-    @php
-        $totalQRs = (int) ($admitsPerTicket ?? 1);
-        $qrDataUri = null;
-        if ($qrPath && file_exists($qrPath)) {
-            $qrDataUri = 'data:image/png;base64,'.base64_encode(file_get_contents($qrPath));
-        }
-    @endphp
-
-    @for ($i = 1; $i <= $totalQRs; $i++)
-        <div class="page">
+    @foreach ($pages as $page)
+        <div class="page" @if (! $loop->last) style="page-break-after: always;" @endif>
             <div class="header">
                 <h1>{{ $category->name ?? 'Family Fun Fiesta' }}</h1>
                 <div class="event">Family Fun Fiesta 2026 &middot; Saturday, December 26, 2026 &middot; 12PM &ndash; 7PM</div>
@@ -135,19 +124,20 @@
             <div class="content">
                 <div class="ticket-info">
                     <h2>Your Entry Pass</h2>
-                    <p><span class="label">Booker:</span> {{ $attendeeName }}</p>
-                    <p><span class="label">Email:</span> {{ $attendeeEmail }}</p>
-                    <p><span class="label">Ticket:</span> Ticket {{ $i }} of {{ $groupLabel }}</p>
+                    <p><span class="label">Guest:</span> {{ $page['attendeeName'] }}</p>
+                    <p><span class="label">Email:</span> {{ $page['attendeeEmail'] }}</p>
+                    <p><span class="label">Ticket:</span> Ticket {{ $page['ticketNumber'] }} of {{ $page['groupLabel'] }}</p>
                     <p><span class="label">Tier:</span> {{ $category->name ?? 'Standard' }}</p>
                     <p><span class="label">Admits:</span> 1 person</p>
+                    <p><span class="label">Code:</span> {{ $page['booking']->code }}</p>
                 </div>
 
                 <div class="qr-section">
                     <h2>Scan at the Gate</h2>
                     <div class="qr-image">
-                        <img src="{{ $qrDataUri }}" alt="QR Entry Pass">
+                        <img src="{{ $page['qrDataUri'] }}" alt="QR Entry Pass">
                     </div>
-                    <div class="ticket-label">Ticket {{ $i }} of {{ $groupLabel }}</div>
+                    <div class="ticket-label">Ticket {{ $page['ticketNumber'] }} of {{ $page['groupLabel'] }}</div>
                     <p style="margin-top: 2mm; font-size: 9px; color: #6B7280;">Show this QR at the gate for entry.</p>
                 </div>
             </div>
@@ -159,7 +149,7 @@
                 <p>Children must be accompanied by a parent or guardian.</p>
             </div>
         </div>
-    @endfor
+    @endforeach
 
     <style>
         @page { margin: 0; }

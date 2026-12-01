@@ -3,7 +3,9 @@ import FiestaLayout from '@/Components/FiestaLayout';
 import {
     DEFAULT_EVENT,
     assetUrl,
+    categoryAdmissionsPerTicket,
     categoryImage,
+    categoryIsGroup,
     categoryRemaining,
     categorySlug,
     formatNaira,
@@ -85,6 +87,14 @@ function accentFor(category: FiestaCategory): Accent {
     if (slug.includes('group-of-5') || slug.includes('group of 5')) return ACCENTS.green;
 
     return ACCENTS.pink;
+}
+
+function ticketDescription(category: FiestaCategory): string | undefined {
+    if (category.description && /\b(?:one|single)\s+qr(?:\s+code)?\b/i.test(category.description)) {
+        return `${categoryAdmissionsPerTicket(category)} guest admissions, each with a unique QR pass.`;
+    }
+
+    return category.description ?? undefined;
 }
 
 function TicketImage({
@@ -170,13 +180,20 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
     const selectedQuantity = selectedCategory ? quantities[selectedCategory.id] ?? 0 : 0;
     const totalAmount = selectedCategory ? Math.round(Number(selectedCategory.amount) * selectedQuantity) : 0;
     const totalTickets = selectedQuantity;
-    const admits = Math.max(1, Number(selectedCategory?.admits ?? 1));
-    const totalAdmits = Math.max(1, admits * selectedQuantity);
+    const admissionsPerTicket = categoryAdmissionsPerTicket(selectedCategory);
+    const isGroupTier = categoryIsGroup(selectedCategory);
+    // Every admission gets its own unique QR: Standard 1, Group of 3 = 4,
+    // Group of 5 = 6, multiplied by the number of tickets bought.
+    const totalAdmits = admissionsPerTicket * selectedQuantity;
 
-    // Build attendee list matching ticket quantity when toggle is on
+    // The booker is always attendee #1, so only (totalAdmits - 1) extra forms
+    // are shown — the buyer never has to re-enter their own name/email.
+    const additionalAttendeesNeeded = Math.max(0, totalAdmits - 1);
+
+    // One attendee form per unique QR when the toggle is on. Index 0 is the booker.
     const attendeesCount = data.attendees.length;
-    const needsMoreAttendees = collectAttendeeDetails && attendeesCount < selectedQuantity;
-    const hasTooManyAttendees = collectAttendeeDetails && attendeesCount > selectedQuantity;
+    const needsMoreAttendees = collectAttendeeDetails && attendeesCount < totalAdmits;
+    const hasTooManyAttendees = collectAttendeeDetails && attendeesCount > totalAdmits;
 
     transform((form) => ({
         ...form,
@@ -187,27 +204,40 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
         quantity: selectedQuantity,
         amount: totalAmount,
         collect_attendee_details: collectAttendeeDetails,
-        attendees: collectAttendeeDetails ? data.attendees.slice(0, selectedQuantity) : [],
+        attendees: collectAttendeeDetails ? data.attendees.slice(0, totalAdmits) : [],
     }));
 
     useEffect(() => {
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }, [isCheckout]);
 
-    // Sync attendee count with quantity when toggle is on
+    // Sync attendee count with the number of unique QRs when toggle is on.
+    // Index 0 stays as the booker; extra slots are empty guest forms.
     useEffect(() => {
         if (!collectAttendeeDetails) return;
 
-        if (attendeesCount < selectedQuantity) {
+        if (attendeesCount < totalAdmits) {
             const next = [...data.attendees];
-            while (next.length < selectedQuantity) {
+            // Make sure the booker is always attendee #1
+            if (next.length === 0) {
+                next.push({
+                    name: (data.firstname + ' ' + data.lastname).trim(),
+                    email: data.email,
+                });
+            } else {
+                next[0] = {
+                    name: (data.firstname + ' ' + data.lastname).trim() || next[0]?.name,
+                    email: data.email || next[0]?.email,
+                };
+            }
+            while (next.length < totalAdmits) {
                 next.push({ name: '', email: '' });
             }
             setData((prev) => ({ ...prev, attendees: next }));
-        } else if (attendeesCount > selectedQuantity) {
-            setData((prev) => ({ ...prev, attendees: data.attendees.slice(0, selectedQuantity) }));
+        } else if (attendeesCount > totalAdmits) {
+            setData((prev) => ({ ...prev, attendees: data.attendees.slice(0, totalAdmits) }));
         }
-    }, [selectedQuantity, collectAttendeeDetails, attendeesCount, data.attendees]);
+    }, [totalAdmits, collectAttendeeDetails, attendeesCount, data.firstname, data.lastname, data.email]);
 
     const increment = (category: FiestaCategory) => {
         const currentQuantity = quantities[category.id] ?? 0;
@@ -268,12 +298,16 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
         setCollectAttendeeDetails((prev) => {
             const next = !prev;
             if (next) {
-                // Initialize attendee forms matching quantity
-                const nextAttendees = [...data.attendees];
-                while (nextAttendees.length < selectedQuantity) {
+                // One form per unique QR in the order. Index 0 is always the booker.
+                const bookerName = (data.firstname + ' ' + data.lastname).trim();
+                const nextAttendees = [
+                    { name: bookerName, email: data.email },
+                    ...data.attendees.slice(1),
+                ];
+                while (nextAttendees.length < totalAdmits) {
                     nextAttendees.push({ name: '', email: '' });
                 }
-                setData((p) => ({ ...p, attendees: nextAttendees.slice(0, selectedQuantity), collect_attendee_details: true }));
+                setData((p) => ({ ...p, attendees: nextAttendees.slice(0, totalAdmits), collect_attendee_details: true }));
             } else {
                 setData((p) => ({ ...p, attendees: [], collect_attendee_details: false }));
             }
@@ -282,7 +316,7 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
     };
 
     const onAddAttendee = () => {
-        if (data.attendees.length < selectedQuantity) {
+        if (data.attendees.length < totalAdmits) {
             setData((prev) => ({
                 ...prev,
                 attendees: [...prev.attendees, { name: '', email: '' }],
@@ -303,8 +337,8 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
             return;
         }
 
-        if (collectAttendeeDetails && data.attendees.length < selectedQuantity) {
-            toast.warn(`Please enter details for all ${selectedQuantity} ticket holder(s).`);
+        if (collectAttendeeDetails && data.attendees.length < totalAdmits) {
+            toast.warn(`Please enter details for all ${totalAdmits} guests in your order.`);
             return;
         }
 
@@ -320,7 +354,7 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
             return;
         }
 
-        if (collectAttendeeDetails && data.attendees.length < selectedQuantity) {
+        if (collectAttendeeDetails && data.attendees.length < totalAdmits) {
             toast.error('Please complete attendee details before continuing.');
             setCheckout(false);
             return;
@@ -399,8 +433,10 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
                                         onToggleAttendeeDetails={onToggleAttendeeDetails}
                                         onAddAttendee={onAddAttendee}
                                         onRemoveAttendee={onRemoveAttendee}
-                                        admits={totalAdmits}
+                                        admits={admissionsPerTicket}
                                         totalTickets={totalTickets}
+                                        totalAdmissions={totalAdmits}
+                                        isGroupTier={isGroupTier}
                                         collectAttendeeDetails={collectAttendeeDetails}
                                     />
 
@@ -454,7 +490,9 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
                                         <rect x="3" y="14" width="7" height="7" rx="1" />
                                         <path d="M14 14h3v3h-3zM20 14h1M14 20h1M20 20h1" strokeLinecap="round" />
                                     </svg>
-                                    One PDF per ticket — each labeled Ticket N of Group M
+                                    {collectAttendeeDetails
+                                        ? 'Each attendee gets one single-page PDF with their unique QR'
+                                        : 'One PDF per ticket, with one page per admission'}
                                 </div>
 
                                 <dl className="mt-5 space-y-3 text-sm">
@@ -528,8 +566,8 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
                             Pick your ticket
                         </h1>
                         <p className="mx-auto mt-4 max-w-xl text-sm leading-6 text-ink/55 sm:text-base">
-                            One ticket type per order. Each ticket you buy gets its own unique QR code and PDF.
-                            Group tickets admit 3 or 5 people plus a bonus adult.
+                            Choose one ticket type per order for your group. Once payment is confirmed, your ticket
+                            PDF(s) will be emailed to you, with a separate unique QR pass for every admitted guest.
                         </p>
                         <div className="mt-5 inline-flex items-center gap-2 rounded-full border border-ink/10 bg-white px-4 py-2 text-xs font-semibold text-ink/55 shadow-sm">
                             <span className="h-2 w-2 rounded-full bg-mint" />
@@ -602,7 +640,8 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
                                                         </h3>
                                                         <div className="mt-2 flex flex-wrap items-center gap-1.5">
                                                             <span className="rounded-full bg-ink/5 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.1em] text-ink/55">
-                                                                Admits {category.admits ?? 1} + 1 bonus adult
+                                                                Admits {categoryAdmissionsPerTicket(category)}
+                                                                {categoryIsGroup(category) ? ' (includes bonus adult)' : ''}
                                                             </span>
                                                             {Number(category.admits ?? 1) >= 5 ? (
                                                                 <span className="rounded-full bg-sun/25 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.1em] text-ink/70">
@@ -614,9 +653,9 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
                                                                     In your order
                                                                 </span>
                                                             ) : null}
-                                                            {category.description ? (
+                                                            {ticketDescription(category) ? (
                                                                 <p className="mt-2.5 text-sm leading-6 text-ink/55">
-                                                                    {category.description}
+                                                                    {ticketDescription(category)}
                                                                 </p>
                                                             ) : null}
                                                         </div>
@@ -704,11 +743,11 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
                                                         <path d="M14 6v12" strokeDasharray="2 3" strokeLinecap="round" />
                                                     </svg>
                                                 </span>
-                                                <h3 className="mt-4 font-display text-xl font-semibold text-ink">One PDF per ticket</h3>
+                                                <h3 className="mt-4 font-display text-xl font-semibold text-ink">Your tickets arrive by email</h3>
                                                 <p className="mt-2 text-sm leading-6 text-ink/55">
-                                                    Every ticket you buy gets its own unique QR code and PDF. Each PDF page says
-                                                    &ldquo;Ticket N of Group M&rdquo; so your guests know which QR is theirs.
-                                                    Look for your Tickets and QR in the email provided.
+                                                    After successful payment, look out for one email with your ticket PDF(s).
+                                                    Every admitted guest has their own page and unique QR pass. Check your
+                                                    spam or promotions folder if you can&apos;t find the email.
                                                 </p>
                                             </div>
                                             <a
@@ -772,7 +811,7 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
                                     <button
                                         type="button"
                                         onClick={onContinue}
-                                        disabled={collectAttendeeDetails && data.attendees.length < selectedQuantity}
+                                        disabled={collectAttendeeDetails && data.attendees.length < totalAdmits}
                                         className={`mt-4 flex w-full items-center justify-center gap-2 rounded-2xl px-5 py-3.5 text-sm font-bold text-white shadow-lg transition hover:-translate-y-0.5 disabled:opacity-60 disabled:cursor-not-allowed ${accentFor(selectedCategory).button}`}
                                     >
                                         Continue to checkout
@@ -795,7 +834,7 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
                                             <rect x="3" y="14" width="7" height="7" rx="1" />
                                             <path d="M14 14h3v3h-3zM20 14h1M14 20h1M20 20h1" strokeLinecap="round" />
                                         </svg>
-                                        One PDF per ticket — each labeled Ticket N of Group M
+                                        One individual QR pass for every admitted guest
                                     </div>
                                 </>
                             ) : (
@@ -839,8 +878,8 @@ const Ticket = ({ status, categories = [], bookings = [], event }: TicketProps) 
                         <button
                             type="button"
                             onClick={onContinue}
-                            disabled={collectAttendeeDetails && data.attendees.length < selectedQuantity}
-                            className={`rounded-full px-5 py-3 text-sm font-bold text-white shadow-lg shadow-candy/20 transition disabled:opacity-40 disabled:cursor-not-allowed ${collectAttendeeDetails && data.attendees.length < selectedQuantity ? 'bg-ink/20 text-ink/40' : 'bg-candy'}`}
+                            disabled={collectAttendeeDetails && data.attendees.length < totalAdmits}
+                            className={`rounded-full px-5 py-3 text-sm font-bold text-white shadow-lg shadow-candy/20 transition disabled:opacity-40 disabled:cursor-not-allowed ${collectAttendeeDetails && data.attendees.length < totalAdmits ? 'bg-ink/20 text-ink/40' : 'bg-candy'}`}
                         >
                             Continue
                         </button>

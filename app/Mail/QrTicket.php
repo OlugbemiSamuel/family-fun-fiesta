@@ -23,15 +23,21 @@ class QrTicket extends Mailable
 
     public $qrCode;
 
+    /**
+     * Attachment definitions: [['path' => string, 'name' => string], ...].
+     *
+     * @var array<int, array{path: string, name: string}>
+     */
     public $pdfPaths;
 
     /**
      * Create a new message instance.
      *
-     * @param  object  $recipient  Booker (toggle OFF) or attendee (toggle ON)
-     * @param  array<int, string>  $pdfPaths  Paths to generated PDF attachments
+     * @param  object  $recipient  Buyer or attendee receiving this email
+     * @param  Booking  $booking  Ticket used for the email body details
+     * @param  array<int, array{path: string, name: string}>  $pdfPaths  PDF attachments
      */
-    public function __construct($recipient, Booking $booking, Category $category, string $qrCode, array $pdfPaths = [])
+    public function __construct($recipient, Booking $booking, Category $category, ?string $qrCode, array $pdfPaths = [])
     {
         $this->recipient = $recipient;
         $this->booking = $booking;
@@ -68,7 +74,8 @@ class QrTicket extends Mailable
     }
 
     /**
-     * Attach one PDF per ticket purchased.
+     * Attach every generated PDF: one per purchased ticket for the buyer, or a
+     * single page for an individual attendee.
      *
      * @return array<int, \Illuminate\Mail\Mailables\Attachment>
      */
@@ -76,16 +83,19 @@ class QrTicket extends Mailable
     {
         $attachments = [];
 
-        foreach ($this->pdfPaths as $index => $pdfPath) {
-            if (! file_exists($pdfPath)) {
+        foreach ($this->pdfPaths as $pdf) {
+            $path = is_array($pdf) ? ($pdf['path'] ?? null) : $pdf;
+
+            if (! $path || ! file_exists($path)) {
                 continue;
             }
 
-            $groupLabel = $this->booking->group_label ?? 'Ticket';
-            $ticketNumber = $this->booking->ticket_number ?? ($index + 1);
+            $name = is_array($pdf) && isset($pdf['name'])
+                ? $pdf['name']
+                : basename($path);
 
-            $attachments[] = Attachment::fromPath($pdfPath)
-                ->as("{$groupLabel}-Ticket-{$ticketNumber}.pdf")
+            $attachments[] = Attachment::fromPath($path)
+                ->as($name)
                 ->withMime('application/pdf');
         }
 

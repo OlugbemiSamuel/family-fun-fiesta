@@ -158,27 +158,6 @@ class PaymentController extends Controller
             'attendees.*.email' => 'sometimes|email|max:255',
         ]);
 
-        // When attendee details are collected, every ticket must have a name +
-        // email and the count must equal the ticket quantity.
-        if ($collectAttendeeDetails) {
-            $request->validate([
-                'attendees' => 'required|array|min:1',
-            ]);
-
-            foreach ($attendees as $index => $attendee) {
-                $request->validate([
-                    "attendees.{$index}.name" => 'required|string|max:255',
-                    "attendees.{$index}.email" => 'required|email|max:255',
-                ]);
-            }
-
-            if (count($attendees) !== (int) $request->input('quantity')) {
-                throw ValidationException::withMessages([
-                    'attendees' => 'Please provide name and email for every ticket in your order.',
-                ]);
-            }
-        }
-
         $ticketQuantity = (int) $request->input('tickets.0.total');
         $category = Category::query()
             ->where('is_active', true)
@@ -195,6 +174,33 @@ class PaymentController extends Controller
             throw ValidationException::withMessages([
                 'quantity' => 'Ticket quantity does not match the selected order.',
             ]);
+        }
+
+        // Every unique QR needs its own name + email. A Standard ticket admits 1,
+        // a Group of 3 admits 4 and a Group of 5 admits 6, so the attendee list
+        // must match that total for the whole order.
+        $admissionsPerTicket = $category->admitsPerTicket();
+        $admissionCount = $admissionsPerTicket * $ticketQuantity;
+
+        // When attendee details are collected, every QR must have a name +
+        // email and the count must equal the admissions in the order.
+        if ($collectAttendeeDetails) {
+            $request->validate([
+                'attendees' => 'required|array|min:1',
+            ]);
+
+            foreach ($attendees as $index => $attendee) {
+                $request->validate([
+                    "attendees.{$index}.name" => 'required|string|max:255',
+                    "attendees.{$index}.email" => 'required|email|max:255',
+                ]);
+            }
+
+            if (count($attendees) !== $admissionCount) {
+                throw ValidationException::withMessages([
+                    'attendees' => "Please provide a name and email for all {$admissionCount} tickets in your order.",
+                ]);
+            }
         }
 
         $amount = (int) round((float) $category->amount * $ticketQuantity);
@@ -225,6 +231,8 @@ class PaymentController extends Controller
         $meta = [
             'booker_id' => $booker->id,
             'quantity' => $ticketQuantity,
+            'admissions_per_ticket' => $admissionsPerTicket,
+            'admission_count' => $admissionCount,
             'collect_attendee_details' => $collectAttendeeDetails,
             'attendees' => $attendees,
             'category_id' => (int) $category->id,
@@ -397,7 +405,15 @@ class PaymentController extends Controller
     }
 
     /**
-     * Create one Booking row per ticket unit and send per-ticket QR emails.
+     * Create one Booking row per admitted guest (one unique QR each) and send
+     * the ticket emails.
+     *
+     * Codes are sequential across the whole order: 0006-01, 0006-02, ... A
+     * Group of 3 ticket yields 4 codes, a Group of 5 yields 6, Standard 1.
+     *
+     * Toggle OFF: the buyer gets one email containing one multi-page PDF per
+     * purchased ticket. Toggle ON: every attendee gets their own single-page
+     * PDF with only their QR.
      */
     private function createBookingsAndSendTickets(
         Payment $payment,
@@ -409,79 +425,103 @@ class PaymentController extends Controller
     ): void {
         $category = $tickets->first()->category;
         $orderCode = str_pad((string) $payment->id, 4, '0', STR_PAD_LEFT);
-        $ticketNumber = 1;
+        $admissionsPerTicket = $category->admitsPerTicket();
+        $sequence = 1;
+        $groupIndex = 0;
+        $groups = [];
 
         foreach ($tickets as $ticket) {
             $unitCount = max(1, (int) $ticket->total);
 
             for ($i = 0; $i < $unitCount; $i++) {
-                $ticketIndex = $ticketNumber++;
-                $suffix = str_pad((string) $ticketIndex, 2, '0', STR_PAD_LEFT);
-                $code = "{$orderCode}-{$suffix}";
-                $isGroup = $category->isGroup();
-                $groupLabel = $isGroup ? "Group {$ticketIndex}" : 'Standard';
-                $admitsPerTicket = $category->admitsPerTicket();
+                $groupIndex++;
+                $groupLabel = $category->isGroup() ? "Group {$groupIndex}" : 'Standard';
+                $group = [];
 
-                $attendeeIndex = $ticketIndex - 1;
-                $attendeeName = $collectAttendeeDetails && isset($attendees[$attendeeIndex])
-                    ? $attendees[$attendeeIndex]['name'] ?? null
-                    : null;
-                $attendeeEmail = $collectAttendeeDetails && isset($attendees[$attendeeIndex])
-                    ? $attendees[$attendeeIndex]['email'] ?? null
-                    : null;
+                for ($admission = 1; $admission <= $admissionsPerTicket; $admission++) {
+                    $suffix = str_pad((string) $sequence, 2, '0', STR_PAD_LEFT);
+                    $attendee = $collectAttendeeDetails ? ($attendees[$sequence - 1] ?? null) : null;
 
-                $booking = Booking::create([
-                    'order_id' => $orderCode,
-                    'ticket_number' => $ticketIndex,
-                    'group_label' => $groupLabel,
-                    'code' => $code,
-                    'confirmed' => true,
-                    'booker_id' => $booker->id,
-                    'category_id' => $category->id,
-                    'payment_id' => $payment->id,
-                    'quantity' => $admitsPerTicket,
-                    'status' => 'valid',
-                    'attendee_name' => $attendeeName,
-                    'attendee_email' => $attendeeEmail,
-                ]);
+                    $group[] = Booking::create([
+                        'order_id' => $orderCode,
+                        'ticket_number' => $category->isGroup() ? $admission : $groupIndex,
+                        'group_label' => $groupLabel,
+                        'code' => "{$orderCode}-{$suffix}",
+                        'confirmed' => true,
+                        'booker_id' => $booker->id,
+                        'category_id' => $category->id,
+                        'payment_id' => $payment->id,
+                        'quantity' => 1,
+                        'status' => 'valid',
+                        'attendee_name' => $attendee['name'] ?? null,
+                        'attendee_email' => $attendee['email'] ?? null,
+                    ]);
 
-                // Generate QR code + PDF, then send email for this ticket.
-                // Email failures must not roll back the booking or fail verification.
-                try {
-                    $this->sendTicketEmail($booking, $category, $attendeeName, $attendeeEmail, $collectAttendeeDetails, $booker);
-                } catch (\Throwable $e) {
-                    info('Ticket QR email could not be sent for booking '.$booking->id.': '.$e->getMessage());
+                    $sequence++;
+                }
+
+                $groups[] = $group;
+            }
+        }
+
+        $this->deliverTickets($payment, $booker, $category, $groups, $collectAttendeeDetails);
+    }
+
+    /**
+     * Send the generated tickets: one email per attendee (toggle ON) or one
+     * order email to the buyer with every purchased ticket's PDF (toggle OFF).
+     *
+     * Email failures must never roll back the booking or fail verification.
+     *
+     * @param  array<int, array<int, Booking>>  $groups
+     */
+    private function deliverTickets(
+        Payment $payment,
+        Booker $booker,
+        Category $category,
+        array $groups,
+        bool $collectAttendeeDetails
+    ): void {
+        $mailer = app(QrTicketMailer::class);
+
+        if ($collectAttendeeDetails) {
+            foreach ($groups as $group) {
+                foreach ($group as $booking) {
+                    $recipient = (object) [
+                        'name' => $booking->attendee_name ?? $booker->name,
+                        'email' => $booking->attendee_email ?? $booker->email,
+                    ];
+
+                    try {
+                        $mailer->sendForBooking($booking, $category, $recipient);
+                        $this->recordPaymentEmail($payment);
+                    } catch (\Throwable $e) {
+                        info('Ticket QR email could not be sent for booking '.$booking->id.': '.$e->getMessage());
+                    }
                 }
             }
+
+            return;
+        }
+
+        try {
+            $mailer->sendOrderToBuyer($groups, $category, $booker);
+            $this->recordPaymentEmail($payment);
+        } catch (\Throwable $e) {
+            info('Ticket order email could not be sent for payment '.$payment->id.': '.$e->getMessage());
         }
     }
 
     /**
-     * Generate QR + PDF for a single booking and route the email.
-     *
-     * Toggle OFF: one email to the buyer with all per-ticket PDFs (handled by
-     * sending each ticket's PDF to the buyer; the buyer receives every ticket).
-     * Toggle ON: one email to the attendee with their single ticket PDF.
+     * Record one delivered ticket email on the payment record.
      */
-    private function sendTicketEmail(
-        Booking $booking,
-        Category $category,
-        ?string $attendeeName,
-        ?string $attendeeEmail,
-        bool $collectAttendeeDetails,
-        Booker $booker
-    ): void {
-        $recipient = $collectAttendeeDetails && $attendeeEmail
-            ? (object) ['name' => $attendeeName ?? $booker->name, 'email' => $attendeeEmail]
-            : $booker;
+    private function recordPaymentEmail(Payment $payment): void
+    {
+        Payment::whereKey($payment->id)
+            ->where('status', 'paid')
+            ->increment('send_count', 1);
 
-        app(QrTicketMailer::class)->sendForBooking($booking, $category, $recipient);
-
-        if ($booking->payment_id) {
-            Payment::whereKey($booking->payment_id)
-                ->where('status', 'paid')
-                ->increment('send_count', 1, ['notified_at' => now()]);
-        }
+        $payment->forceFill(['notified_at' => now()])->save();
     }
 
     /**
@@ -496,25 +536,52 @@ class PaymentController extends Controller
             ->orderBy('ticket_number')
             ->get();
 
-        foreach ($bookings as $booking) {
-            if ($booking->isNotified()) {
-                continue;
+        $pending = $bookings->reject(fn (Booking $booking) => $booking->isNotified())->values();
+
+        if ($pending->isEmpty()) {
+            return;
+        }
+
+        $category = $bookings->first()?->category;
+        if (! $category) {
+            return;
+        }
+
+        if ($collectAttendeeDetails) {
+            $mailer = app(QrTicketMailer::class);
+
+            foreach ($pending as $booking) {
+                $recipient = (object) [
+                    'name' => $booking->attendee_name ?? $booker->name,
+                    'email' => $booking->attendee_email ?? $booker->email,
+                ];
+
+                try {
+                    $mailer->sendForBooking($booking, $category, $recipient);
+                    $this->recordPaymentEmail($payment);
+                } catch (\Throwable $e) {
+                    info('Ticket QR email could not be resent for booking '.$booking->id.': '.$e->getMessage());
+                }
             }
 
-            $booking->loadMissing(['category']);
-            $category = $booking->category;
-            if (! $category) {
-                continue;
-            }
+            return;
+        }
 
-            $attendeeName = $collectAttendeeDetails ? $booking->attendee_name : null;
-            $attendeeEmail = $collectAttendeeDetails ? $booking->attendee_email : null;
+        // Buyer delivery: rebuild the purchased-ticket groups from the codes so
+        // one multi-page PDF is produced per purchased ticket.
+        $groups = $bookings
+            ->groupBy(fn (Booking $booking) => $category->isGroup()
+                ? $booking->order_id.'|'.$booking->group_label
+                : $booking->code)
+            ->map(fn ($group) => $group->sortBy('ticket_number')->values()->all())
+            ->values()
+            ->all();
 
-            try {
-                $this->sendTicketEmail($booking, $category, $attendeeName, $attendeeEmail, $collectAttendeeDetails, $booker);
-            } catch (\Throwable $e) {
-                info('Ticket QR email could not be resent for booking '.$booking->id.': '.$e->getMessage());
-            }
+        try {
+            app(QrTicketMailer::class)->sendOrderToBuyer($groups, $category, $booker);
+            $this->recordPaymentEmail($payment);
+        } catch (\Throwable $e) {
+            info('Ticket order email could not be resent for payment '.$payment->id.': '.$e->getMessage());
         }
     }
 

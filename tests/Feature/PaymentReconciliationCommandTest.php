@@ -156,10 +156,13 @@ class PaymentReconciliationCommandTest extends TestCase
             'payment_id' => $payment->id,
             'booker_id' => $booker->id,
             'category_id' => $category->id,
-            'quantity' => 6,
+            'ticket_number' => 1,
+            'group_label' => 'Group 1',
+            'quantity' => 1,
             'confirmed' => true,
         ]);
-        $this->assertDatabaseCount('bookings', 4);
+        // 4 tickets x 6 admissions (Group of 5 = 5 + 1 bonus adult) = 24 unique QRs.
+        $this->assertDatabaseCount('bookings', 24);
     }
 
     public function test_command_does_not_touch_payments_outside_the_lookback_window(): void
